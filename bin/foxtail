@@ -97,13 +97,17 @@ freeport() {  # [first port to try]
   printf '%s' "$p"
 }
 
-# a tailnet's MagicDNS suffix (tailXXXX.ts.net), cached so `owns` never waits on a daemon
+# a tailnet's MagicDNS suffix (tailXXXX.ts.net), cached so `owns` does not ask
+# every daemon about every host
+live_suffix() { ts "$1" status --json 2>/dev/null | jq -r '.MagicDNSSuffix // empty' 2>/dev/null || true; }
+refresh_suffix() {
+  local s f; f="$(dir "$1")/suffix"; s=$(live_suffix "$1")
+  # write only on change: parallel connections read this file while it is truncated
+  [ -z "$s" ] || [ "$s" = "$(cat "$f" 2>/dev/null)" ] || printf '%s\n' "$s" > "$f"
+}
 suffix() {
-  local f s; f="$(dir "$1")/suffix"
-  if [ ! -s "$f" ] && running "$1"; then
-    s=$(ts "$1" status --json 2>/dev/null | jq -r '.MagicDNSSuffix // empty' 2>/dev/null) || true
-    [ -z "$s" ] || printf '%s\n' "$s" > "$f"
-  fi
+  local f; f="$(dir "$1")/suffix"
+  if [ ! -s "$f" ] && running "$1"; then refresh_suffix "$1"; fi
   cat "$f" 2>/dev/null || true
 }
 
@@ -114,7 +118,11 @@ owner() {
   if [ "$n" != "$h" ] && valid_name "$n" && [ -d "$(dir "$n")" ]; then printf '%s' "$n"; return 0; fi
   for n in $(names); do
     s=$(suffix "$n")
-    [ -n "$s" ] && case $h in *."$s") printf '%s' "$n"; return 0 ;; esac
+    [ -n "$s" ] && [[ $h == *."$s" ]] || continue
+    # The daemon may have switched profiles since the suffix was cached, so
+    # confirm a match with it. Hosts that match nothing never get this far.
+    if running "$n"; then refresh_suffix "$n"; s=$(suffix "$n"); fi
+    [[ $h == *."$s" ]] && { printf '%s' "$n"; return 0; }
   done
   return 1
 }
@@ -359,7 +367,7 @@ cmd_up() {
     echo "daemon up on 127.0.0.1:$p"
   fi
 
-  ts "$n" status >/dev/null 2>&1 && { echo "already logged in"; return 0; }
+  ts "$n" status >/dev/null 2>&1 && { refresh_suffix "$n"; echo "already logged in"; return 0; }
 
   # Stacked `up` processes on one socket deadlock the login — clear any first.
   pkill -f -- "--socket=$(sock "$n") up" 2>/dev/null || true
@@ -379,6 +387,7 @@ cmd_up() {
     echo "Deterministic alternative: TS_AUTHKEY=tskey-auth-... foxtail up $n"
     ts "$n" up --hostname="$host-$n" --accept-dns=false
   fi
+  refresh_suffix "$n"
 }
 
 cmd_down() {
@@ -640,7 +649,7 @@ cmd_doctor() {
   echo "managed tailnets"
   local list; list=$(names)
   [ -n "$list" ] || warn "none configured yet — foxtail up <name>"
-  local n p
+  local n p cached live
   for n in $list; do
     p=$(port "$n") || true
     if ! running "$n"; then
@@ -657,6 +666,9 @@ cmd_doctor() {
     fi
     if ts "$n" status >/dev/null 2>&1; then
       ok "$n: logged in as $(account "$n")"
+      cached=$(cat "$(dir "$n")/suffix" 2>/dev/null || true); live=$(live_suffix "$n")
+      [ -z "$cached" ] || [ -z "$live" ] || [ "$cached" = "$live" ] ||
+        warn "$n: cached MagicDNS suffix $cached is stale, now $live (foxtail up $n refreshes it)"
     else
       warn "$n: logged out (TS_AUTHKEY=tskey-... foxtail up $n)"
     fi
@@ -740,7 +752,13 @@ cmd_selftest() {
   local o1 o2 o3 o4
   o1=$(owner box.zzselftest || true); o2=$(owner box.zzselftest. || true)
   o3=$(owner box.tailzz0.ts.net || true); o4=$(owner github.com || true)
+  # a cached suffix the daemon has since switched away from must not claim hosts
+  local o5 o6
+  o5=$(running() { [ "$1" = zzselftest ]; }; ts() { echo '{"MagicDNSSuffix":"tailzz1.ts.net"}'; }
+       owner box.tailzz0.ts.net || true)
+  o6=$(owner box.tailzz1.ts.net || true)
   rm -f "${pre}zzselftest/suffix"; rmdir "${pre}zzselftest"
+  [ -z "$o5" ] && [ "$o6" = zzselftest ] || { echo "FAIL owner stale suffix: '$o5' '$o6'"; return 1; }
   [ "$o1" = zzselftest ] && [ "$o2" = zzselftest ] && [ "$o3" = zzselftest ] && [ -z "$o4" ] ||
     { echo "FAIL owner: '$o1' '$o2' '$o3' '$o4'"; return 1; }
 

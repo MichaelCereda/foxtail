@@ -263,9 +263,10 @@ code --remote ssh-remote+bigtaco.personal /Users/michael
 
 `foxtail owns` only answers for names that end in a foxtail tailnet name
 (`.personal`) or in that tailnet's MagicDNS suffix. Every other host — GitHub,
-your native tailnet, the LAN — is left alone. It never contacts a daemon, so it
-adds no noticeable time to `ssh`. The MagicDNS suffix is cached in the
-tailnet's state directory the first time it is needed.
+your native tailnet, the LAN — is left alone, and adds no noticeable time to
+`ssh`. The MagicDNS suffix is cached in the tailnet's state directory the first
+time it is needed. A host that matches a cached suffix is confirmed with that
+tailnet's daemon, so switching its profile does not misroute hosts.
 
 If you prefer to spell out each tailnet, this is equivalent:
 
